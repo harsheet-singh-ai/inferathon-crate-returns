@@ -31,6 +31,15 @@ python3 demo.py --approve return-1 --approve return-2 --approve return-1
 
 The first two decisions leave balances unchanged until approval. Approval rechecks the current balance and posts the simulated credit once. The retry displays the original credit with `replayed: true`.
 
+To confirm the Hindi receipt's three crates, approve the resulting credit, and retry the approval:
+
+```sh
+SIE_BASE_URL=http://127.0.0.1:18764 python3 demo.py --lookup sie \
+  --resolve-count return-3 3 --approve return-3 --approve return-3
+```
+
+The ledger keeps the original message count of four and the receipt count of three on the same event. Confirming three proposes ₹300 and leaves the balance at 12. Approval moves it to 9. The same confirmation is safe to replay. A different confirmation for the same event is rejected.
+
 The default retailer lookup uses local string matching. Input parsers handle the sample text formats. OCR, live messaging and payment services are outside the current prototype.
 
 ## Replies and privacy checks

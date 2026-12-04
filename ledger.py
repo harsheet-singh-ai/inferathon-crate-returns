@@ -120,7 +120,7 @@ def _decision(db, request, candidates):
 
 
 def process(ledger_path, request, lookup):
-    """Resolve a return and record its decision. A corrected request needs a new event ID."""
+    """Record an incoming return. Operator corrections use the stored event."""
     if not isinstance(request, dict):
         raise ValueError("request must be a dictionary")
     event = {
@@ -157,18 +157,49 @@ def process(ledger_path, request, lookup):
         return result
 
 
+def _read_decision(db, event_id):
+    event = db.execute("SELECT result_json FROM events WHERE event_id = ?", (event_id,)).fetchone()
+    if event is None:
+        raise ValueError(f"Unknown event: {event_id}")
+    return json.loads(event[0])
+
+
+def resolve_count(ledger_path, event_id, confirmed_count):
+    """Resolve conflicting counts on the original event without posting a credit."""
+    event_id = _text(event_id, "event_id")
+    confirmed_count = _count(confirmed_count, "confirmed_count", minimum=1)
+    with closing(sqlite3.connect(ledger_path)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        previous = _read_decision(db, event_id)
+        if "confirmed_crate_count" in previous:
+            if confirmed_count != previous["confirmed_crate_count"]:
+                raise ValueError("This return already has a different confirmed count")
+            return {**previous, "replayed": True}
+        if previous["reason"] != "count_discrepancy":
+            raise ValueError("This return is not waiting for count clarification")
+        if confirmed_count not in (previous["crate_count"], previous["receipt_count"]):
+            raise ValueError("Confirm either the reported count or the receipt count")
+
+        result = _decision(
+            db,
+            {**previous, "crate_count": confirmed_count, "receipt_count": confirmed_count},
+            previous["candidates"],
+        )
+        result.update(
+            receipt_count=previous["receipt_count"],
+            reported_crate_count=previous["crate_count"],
+            confirmed_crate_count=confirmed_count,
+        )
+        db.execute("UPDATE events SET result_json = ? WHERE event_id = ?", (json.dumps(result), event_id))
+        return result
+
+
 def approve(ledger_path, event_id):
     """Post an approved credit once, using the current balance."""
     event_id = _text(event_id, "event_id")
     with closing(sqlite3.connect(ledger_path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
-        event = db.execute(
-            "SELECT result_json FROM events WHERE event_id = ?", (event_id,)
-        ).fetchone()
-        if event is None:
-            raise ValueError(f"Unknown event: {event_id}")
-
-        result = json.loads(event[0])
+        result = _read_decision(db, event_id)
         if result["status"] != "pending_approval":
             return {**result, "replayed": True}
 

@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import tempfile
 
-from ledger import approve, init_ledger, process
+from ledger import approve, init_ledger, process, resolve_count
 from replies import outbound_reply
 from sie_lookup import build_lookup, looks_like_store_code, normalize_reference
 
@@ -72,6 +72,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lookup", choices=["offline", "sie"], default="offline")
     parser.add_argument(
+        "--resolve-count", action="append", nargs=2, default=[], metavar=("EVENT", "COUNT"),
+        help="Confirm a receipt discrepancy before any requested approvals.",
+    )
+    parser.add_argument(
         "--approve", action="append", default=[],
         choices=[f"return-{index}" for index in range(1, len(CASES) + 1)],
         help="Explicitly approve this demo event. Repeat for each approval or retry.",
@@ -94,6 +98,11 @@ def main():
             print(json.dumps({
                 "source": source, "input": body, "decision": output,
                 "reply": outbound_reply(output, language),
+            }, ensure_ascii=False))
+        for event_id, count in args.resolve_count:
+            output = resolve_count(path, event_id, int(count))
+            print(json.dumps({
+                "clarification": output, "reply": outbound_reply(output, languages[event_id]),
             }, ensure_ascii=False))
         for event_id in args.approve:
             output = approve(path, event_id)
