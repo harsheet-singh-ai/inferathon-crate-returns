@@ -27,6 +27,7 @@ class ReplyTests(unittest.TestCase):
         self.assertIn("मंज़ूरी", reply["message"])
         request = json.loads(endpoint.call_args.args[0].data)
         self.assertEqual(request["items"][0]["text"], reply["message"])
+        self.assertEqual(endpoint.call_args.args[0].get_header("Accept"), "application/json")
 
     def test_flagged_or_unverified_reply_is_withheld(self):
         decision = {"reason": "approved_return", "status": "credited",

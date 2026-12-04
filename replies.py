@@ -47,7 +47,7 @@ def guard_reply(message):
             "items": [{"id": "outbound", "text": message}],
             "params": {"labels": SENSITIVE_LABELS},
         }).encode(),
-        {"Content-Type": "application/json"},
+        {"Content-Type": "application/json", "Accept": "application/json"},
     )
     try:
         with urlopen(request, timeout=10) as response:
