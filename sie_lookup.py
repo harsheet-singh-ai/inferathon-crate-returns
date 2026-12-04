@@ -2,6 +2,8 @@
 
 import json
 import os
+import re
+import unicodedata
 from difflib import SequenceMatcher
 from math import isfinite, sqrt
 from urllib.error import HTTPError, URLError
@@ -13,8 +15,13 @@ SERVERLESS_MODEL = "Snowflake/snowflake-arctic-embed-l-v2.0"
 LOCAL_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 
 
-def _normalize(reference):
-    return "".join(character for character in reference.casefold() if character.isalnum())
+def normalize_reference(reference):
+    text = unicodedata.normalize("NFC", reference.casefold())
+    return "".join(character for character in text if unicodedata.category(character)[0] in "LNM")
+
+
+def looks_like_store_code(reference):
+    return bool(re.fullmatch(r"[a-z]+\d+", reference))
 
 
 def _embed(url, headers, model, inputs):
@@ -69,12 +76,12 @@ def build_lookup(retailers):
         [retailer["retailer_id"], retailer["name"], *retailer.get("aliases", [])]
         for retailer in retailers
     ]
-    normalized_aliases = [[_normalize(alias) for alias in row] for row in aliases]
+    normalized_aliases = [[normalize_reference(alias) for alias in row] for row in aliases]
     inventory = [" | ".join(row) for row in aliases]
     inventory_vectors = _embed(url, headers, model, inventory) if inventory else []
 
     def lookup(retailer_ref):
-        normalized_reference = _normalize(retailer_ref)
+        normalized_reference = normalize_reference(retailer_ref)
         if not normalized_reference or not inventory_vectors:
             return []
 
@@ -86,7 +93,7 @@ def build_lookup(retailers):
         ]
         ranked = sorted(range(len(retailers)), key=similarities.__getitem__, reverse=True)
         exact = [index for index in ranked if normalized_reference in normalized_aliases[index]]
-        if exact:
+        if exact or looks_like_store_code(normalized_reference):
             return [retailers[index] for index in exact]
 
         # An embedding is enough to rank similar shops. Require spelling overlap for attribution.

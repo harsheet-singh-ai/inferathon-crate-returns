@@ -109,20 +109,18 @@ def _decision(db, request, candidates):
             "balance_after": before,
         }
 
-    after = before - count
-    db.execute("UPDATE balances SET crates = ? WHERE retailer_id = ?", (after, retailer_id))
     return {
         **result,
-        "status": "credited",
+        "status": "pending_approval",
         "reason": "verified_return",
         "balance_before": before,
-        "balance_after": after,
-        "credit_inr": count * DEPOSIT_INR,
+        "balance_after": before,
+        "proposed_credit_inr": count * DEPOSIT_INR,
     }
 
 
 def process(ledger_path, request, lookup):
-    """Resolve and record one immutable event. A corrected request needs a new event ID."""
+    """Resolve a return and record its decision. A corrected request needs a new event ID."""
     if not isinstance(request, dict):
         raise ValueError("request must be a dictionary")
     event = {
@@ -156,4 +154,46 @@ def process(ledger_path, request, lookup):
             return previous
         result = _decision(db, event, candidates)
         db.execute("INSERT INTO events VALUES (?, ?, ?)", (event_id, fingerprint, json.dumps(result)))
+        return result
+
+
+def approve(ledger_path, event_id):
+    """Post an approved credit once, using the current balance."""
+    event_id = _text(event_id, "event_id")
+    with closing(sqlite3.connect(ledger_path)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        event = db.execute(
+            "SELECT result_json FROM events WHERE event_id = ?", (event_id,)
+        ).fetchone()
+        if event is None:
+            raise ValueError(f"Unknown event: {event_id}")
+
+        result = json.loads(event[0])
+        if result["status"] != "pending_approval":
+            return {**result, "replayed": True}
+
+        retailer_id = result["retailer_id"]
+        count = result["crate_count"]
+        account = db.execute(
+            "SELECT crates FROM balances WHERE retailer_id = ?", (retailer_id,)
+        ).fetchone()
+        if account is None:
+            result.update(
+                status="hold", reason="ledger_account_missing",
+                balance_before=None, balance_after=None,
+            )
+        elif count > account[0]:
+            result.update(
+                status="hold", reason="insufficient_balance",
+                balance_before=account[0], balance_after=account[0],
+            )
+        else:
+            after = account[0] - count
+            db.execute("UPDATE balances SET crates = ? WHERE retailer_id = ?", (after, retailer_id))
+            result.update(
+                status="credited", reason="approved_return", balance_before=account[0],
+                balance_after=after, credit_inr=result["proposed_credit_inr"],
+            )
+
+        db.execute("UPDATE events SET result_json = ? WHERE event_id = ?", (json.dumps(result), event_id))
         return result

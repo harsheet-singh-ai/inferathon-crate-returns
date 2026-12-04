@@ -9,7 +9,9 @@ from pathlib import Path
 import re
 import tempfile
 
-from ledger import init_ledger, process
+from ledger import approve, init_ledger, process
+from replies import outbound_reply
+from sie_lookup import build_lookup, looks_like_store_code, normalize_reference
 
 RETAILERS = [
     {"retailer_id": "R17", "name": "Ravi Stores", "aliases": ["RVSTR17", "रवि स्टोर्स"]},
@@ -19,25 +21,23 @@ RETAILERS = [
 
 CASES = [
     ("chat", "Ref: R17 | Crates: 3"),
-    ("email", "From: returns@example.test\nSubject: Crate return\n\nRetailer: RVSTR18\nQuantity: 2"),
+    ("email", "From: returns@example.test\nSubject: Crate return\n\nRetailer: Ravi Store\nQuantity: 2"),
     ("receipt_csv", "दुकान,बताई गई संख्या,रसीद की संख्या\nरवि स्टोर्स,4,3"),
     ("chat", "Ref: Lakshmi Mart | Crates: 1"),
     ("receipt_csv", "दुकान,बताई गई संख्या,रसीद की संख्या\nLM33,5,5"),
 ]
 
 
-def normalize(value):
-    return "".join(c for c in value.casefold() if c.isalnum())
-
-
 def offline_lookup(reference):
-    key = normalize(reference)
+    key = normalize_reference(reference)
     scored = []
     for retailer in RETAILERS:
         labels = [retailer["retailer_id"], retailer["name"], *retailer["aliases"]]
-        score = max(SequenceMatcher(None, key, normalize(label)).ratio() for label in labels)
+        score = max(SequenceMatcher(None, key, normalize_reference(label)).ratio() for label in labels)
         scored.append((score, retailer))
     best = max(score for score, _ in scored)
+    if looks_like_store_code(key):
+        return [retailer for score, retailer in scored if score == 1]
     return [retailer for score, retailer in scored if score >= 0.82 and best - score <= 0.05]
 
 
@@ -71,21 +71,35 @@ def parse_message(source, body, event_id):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lookup", choices=["offline", "sie"], default="offline")
+    parser.add_argument(
+        "--approve", action="append", default=[],
+        choices=[f"return-{index}" for index in range(1, len(CASES) + 1)],
+        help="Explicitly approve this demo event. Repeat for each approval or retry.",
+    )
     args = parser.parse_args()
     lookup = offline_lookup
     if args.lookup == "sie":
-        from sie_lookup import build_lookup
         lookup = build_lookup(RETAILERS)
     print(f"Lookup provider: {args.lookup}. All balances and credits are simulated.")
     with tempfile.TemporaryDirectory() as workdir:
         path = Path(workdir) / "returns.sqlite"
         init_ledger(path, {"R17": 12, "R33": 2, "R48": 8})
+        languages = {}
         for index, (source, body) in enumerate(CASES, start=1):
-            request = parse_message(source, body, f"return-{index}")
+            event_id = f"return-{index}"
+            language = "hi" if re.search(r"[\u0900-\u097F]", body) else "en"
+            languages[event_id] = language
+            request = parse_message(source, body, event_id)
             output = process(path, request, lookup)
-            print(json.dumps({"source": source, "input": body, "decision": output}, ensure_ascii=False))
-            if index == 1:
-                print(json.dumps({"retry": process(path, request, lookup)}, ensure_ascii=False))
+            print(json.dumps({
+                "source": source, "input": body, "decision": output,
+                "reply": outbound_reply(output, language),
+            }, ensure_ascii=False))
+        for event_id in args.approve:
+            output = approve(path, event_id)
+            print(json.dumps({
+                "approval": output, "reply": outbound_reply(output, languages[event_id]),
+            }, ensure_ascii=False))
 
 
 if __name__ == "__main__":
